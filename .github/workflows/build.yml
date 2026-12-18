@@ -2,8 +2,13 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, "ci/**"]
+    tags: ["v*"]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -15,5 +20,45 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
-      - name: Build debug APK
-        run: ./gradlew assembleDebug
+
+      - name: Prepare signing keystore
+        env:
+          RN_KEYSTORE_BASE64: ${{ secrets.RN_KEYSTORE_BASE64 }}
+          RN_KEYSTORE_PASS: ${{ secrets.RN_KEYSTORE_PASS }}
+          RN_KEY_ALIAS: ${{ secrets.RN_KEY_ALIAS }}
+          RN_KEY_PASS: ${{ secrets.RN_KEY_PASS }}
+        run: |
+          if [ -n "$RN_KEYSTORE_BASE64" ]; then
+            echo "$RN_KEYSTORE_BASE64" | base64 -d > /tmp/rn-release.keystore
+          else
+            keytool -genkeypair -v -keystore /tmp/rn-release.keystore \
+              -alias renotify-zh -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass renotify-ci-pass -keypass renotify-ci-pass \
+              -dname "CN=ReNotify Fork CI"
+            RN_KEYSTORE_PASS=renotify-ci-pass
+            RN_KEY_ALIAS=renotify-zh
+            RN_KEY_PASS=renotify-ci-pass
+          fi
+          {
+            printf 'storeFile=/tmp/rn-release.keystore\n'
+            printf 'storePassword=%s\n' "$RN_KEYSTORE_PASS"
+            printf 'keyAlias=%s\n' "$RN_KEY_ALIAS"
+            printf 'keyPassword=%s\n' "$RN_KEY_PASS"
+          } > keystore.properties
+
+      - name: Build release APK
+        run: ./gradlew assembleRelease
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ReNotify-release-apk
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: app/build/outputs/apk/release/*.apk
+          generate_release_notes: true
